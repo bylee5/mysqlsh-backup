@@ -1,0 +1,125 @@
+# Aurora MySQL → EC2 MySQL 8.4 일일 백업/복구 (MySQL Shell)
+
+Aurora MySQL 3.x(8.0) 클러스터 2대의 **reader 인스턴스**에서 스키마 4개(2+2)를 `util.dumpSchemas`로 EC2 로컬 EBS에 덤프하고,
+같은 EC2의 MySQL 8.4에 `util.loadDump`로 **매일 덮어써서** 복구한다. 덤프는 최신 성공본 1개만 보관한다.
+
+```
+Aurora A reader ─┐  dumpSchemas (consistent:false, zstd, 병렬)
+                 ├──────────────▶ /backup/mysqlsh/YYYYMMDD_HHMMSS/{aurora_a,aurora_b}
+Aurora B reader ─┘                                   │
+                                                     ▼  loadDump (DROP 후 적재, redo off)
+                                              EC2 MySQL 8.4 (localhost)
+```
+
+## 구성
+
+| 파일 | 역할 |
+|------|------|
+| `conf/backup.env` | 모든 설정 (비밀번호 제외) |
+| `bin/run_backup.sh` | 전체 실행: precheck → dump → load → verify → cleanup (cron 대상) |
+| `bin/10_precheck.sh` | mysqlsh 버전, 접속, **reader 여부**, 스키마 존재, 덤프/데이터 디스크 용량 |
+| `bin/20_dump.sh` | 소스별 `util.dumpSchemas` (2대 병렬) |
+| `bin/30_load.sh` | 대상 튜닝(local_infile, redo off) → 스키마 DROP → `util.loadDump` → 튜닝 원복(trap) |
+| `bin/40_verify.sh` | 소스↔대상 객체 목록(테이블/뷰/루틴/트리거/이벤트) 비교, 선택적 행 수 비교 |
+| `bin/50_cleanup.sh` | 덤프 보관(KEEP_DUMPS), 로그 보관(LOG_KEEP_DAYS) |
+| `bin/check_upgrade.sh` | (1회성) 소스의 8.4 업그레이드 호환성 점검 |
+| `lib/*.js` | mysqlsh에서 실행하는 JS. 입력은 환경변수(JSON)로 전달 |
+
+## 1. 사전 준비 (1회)
+
+### 1-1. EC2
+- MySQL Shell **8.4 LTS 이상** 설치 (대상 서버 버전 이상이어야 함)
+- 필요한 명령: `bash 4+`, `flock`, `numfmt`, `find`(GNU), `curl` — Amazon Linux 기본 포함
+- 덤프용 EBS를 데이터 볼륨과 분리해서 `/backup`에 마운트 (gp3, throughput 상향 권장)
+  - 크기: 덤프 1벌(zstd, 원본 data의 약 20~50%) × **2** (새 덤프가 성공해야 이전 덤프를 지우므로)
+  - 용량이 부족하면 `DELETE_OLD_BEFORE_DUMP=true` (새 덤프 전에 이전 덤프 삭제; 덤프가 실패하면 보관본이 0개가 됨)
+- 저장소의 파일을 서버로 복사한 뒤 `chmod +x bin/*.sh`
+
+### 1-2. Aurora 소스 계정 (클러스터 2개 각각, writer에서 실행)
+```sql
+CREATE USER 'backup_user'@'<EC2 사설 IP 또는 대역>' IDENTIFIED BY '********';
+GRANT SELECT, SHOW VIEW, EVENT, TRIGGER, PROCESS, REPLICATION CLIENT ON *.* TO 'backup_user'@'<...>';
+```
+
+### 1-3. 대상 EC2 MySQL 계정
+```sql
+CREATE USER 'restore_admin'@'127.0.0.1' IDENTIFIED BY '********';
+GRANT ALL PRIVILEGES ON *.* TO 'restore_admin'@'127.0.0.1';
+-- ALL ON *.* 에 INNODB_REDO_LOG_ENABLE, SYSTEM_VARIABLES_ADMIN 등 동적 권한 포함
+```
+대상의 `sql_require_primary_key`는 OFF여야 한다 (PK 없는 테이블 로드 실패 방지; precheck와 load가 DROP 전에 확인).
+
+### 1-4. 비밀번호 저장 (credential store, 실행 계정으로 1회)
+스크립트에는 비밀번호를 넣지 않는다. cron을 돌릴 OS 계정으로 아래를 실행해 `~/.mylogin.cnf`에 저장한다.
+```bash
+mysqlsh --credential-store-helper=login-path --save-passwords=always \
+        --uri backup_user@aurora-a-reader-1.xxxx.rds.amazonaws.com:3306 --sql -e "SELECT 1"
+mysqlsh --credential-store-helper=login-path --save-passwords=always \
+        --uri backup_user@aurora-b-reader-1.xxxx.rds.amazonaws.com:3306 --sql -e "SELECT 1"
+mysqlsh --credential-store-helper=login-path --save-passwords=always \
+        --uri restore_admin@127.0.0.1:3306 --sql -e "SELECT 1"
+# 확인
+mysqlsh --credential-store-helper=login-path --js -e "println(shell.listCredentials())"
+```
+스크립트는 stdin을 `/dev/null`로 실행한다. 그래서 비밀번호가 저장되어 있지 않으면 프롬프트에서 멈추지 않고 바로 실패한다.
+
+### 1-5. 설정
+`conf/backup.env`에서 `SOURCE_*_URI`, `SOURCE_*_SCHEMAS`, `TARGET_URI`, `BACKUP_ROOT`, 스레드 수를 수정한다.
+- 소스 URI에는 **reader 인스턴스 엔드포인트**를 쓴다. 클러스터 reader 엔드포인트(`cluster-ro-`)는 커넥션마다 다른 reader로 분산되므로 쓰지 않는다.
+- writer를 잘못 지정하면 `innodb_read_only=0`으로 감지되어 precheck에서 실패한다.
+
+## 2. 첫 실행 순서
+
+```bash
+bin/check_upgrade.sh                 # 1) 8.0 → 8.4 호환성 점검 (1회)
+bin/10_precheck.sh                   # 2) 환경 점검
+bin/run_backup.sh --dry-run          # 3) 덤프 대상/옵션 확인 (파일 생성 없음)
+nohup bin/run_backup.sh &            # 4) 리허설: 실제 소요 시간, 덤프 크기 측정
+```
+리허설 결과를 보고 `DUMP_THREADS`, `LOAD_THREADS`, `DUMP_SIZE_RATIO`를 조정한다.
+
+## 3. cron 등록
+
+```cron
+# 매일 01:00 (서버 시간대 확인)
+0 1 * * * /opt/mysqlsh-backup/bin/run_backup.sh >/dev/null 2>&1
+```
+- 로그: `$LOG_DIR/backup_YYYYMMDD_HHMMSS.log`
+- 중복 실행은 `flock`으로 막는다. 이전 실행이 아직 돌고 있으면 새 실행은 즉시 실패하고 알림을 보낸다.
+- `SLACK_WEBHOOK_URL`을 설정하면 성공/실패 알림을 보낸다.
+
+## 4. 운영
+
+### 특정 단계만 다시 실행
+```bash
+# 덤프는 성공했고 로드/검증만 다시
+bin/run_backup.sh --steps load,verify,cleanup --run-dir /backup/mysqlsh/20261204_010000
+# 검증만
+bin/run_backup.sh --steps verify --run-dir /backup/mysqlsh/20261204_010000
+```
+- 로드는 항상 DROP 후 처음부터 적재한다. 같은 덤프로 몇 번을 다시 실행해도 결과가 같다.
+- 덤프 단계를 같은 RUN_DIR로 다시 실행하면 불완전한 덤프 디렉터리를 지우고 처음부터 다시 받는다.
+
+### 성공 판정
+`load`와 `verify`가 모두 통과한 실행 디렉터리에만 `.success`가 생긴다. cleanup은 `.success`가 있는 최신 `KEEP_DUMPS`개만 남기고 나머지(실패한 것 포함)를 지운다.
+
+### redo log 수동 복구
+`LOAD_DISABLE_REDO_LOG=true`이면 로드하는 동안 redo log를 끄고, 끝나면(실패해도) trap에서 다시 켠다. 프로세스가 `kill -9` 등으로 강제 종료되었다면 아래로 확인하고 직접 켠다.
+```sql
+SHOW GLOBAL STATUS LIKE 'Innodb_redo_log_enabled';
+ALTER INSTANCE ENABLE INNODB REDO_LOG;
+```
+> redo log가 꺼진 동안 mysqld가 비정상 종료되면 **인스턴스 전체를 복구할 수 없다**(재초기화 후 다시 로드).
+> 이 서버가 백업 전용이고 매일 덮어쓰는 용도이므로 감수할 수 있는 위험으로 보고 기본값을 켜 두었다. 감수할 수 없다면 `false`로 바꾼다.
+
+### 대상 사용 불가 시간
+매일 로드하는 동안(DROP부터 로드 완료까지) 대상의 4개 스키마는 비어 있거나 일부만 적재된 상태다.
+
+## 5. 주의사항
+
+- **일관성:** `consistent:false`이므로 테이블마다 덤프된 시점이 다르다. 운영 중 쓰기가 계속되므로 행 수 비교(`VERIFY_ROWCOUNT`)는 허용 오차(%) 기준으로 판정한다. 이 비교는 reader에서 `COUNT(*)`를 돌리므로 기본값은 off다.
+- **DEFINER:** 계정을 옮기지 않으므로 DEFINER가 지정된 뷰/루틴/트리거는 대상에서 실행할 때 `ERROR 1449 (definer does not exist)`가 난다. 로드 자체는 성공한다. 대상에서 실행해야 한다면 아래 중 하나를 고른다.
+  1. 대상에 같은 이름의 계정을 잠긴 상태로 만든다 (`CREATE USER 'app'@'%' ACCOUNT LOCK;` + 필요한 권한) — 원본 정의를 그대로 유지
+  2. `DUMP_COMPATIBILITY="strip_definers"` — DEFINER를 제거하고 `SQL SECURITY INVOKER`로 바꾼다 (원본과 동작이 달라질 수 있음)
+- **Aurora reader 부하:** 덤프하는 동안 reader의 CPU/네트워크 사용량이 올라간다. 서비스 트래픽을 받지 않는 reader(custom endpoint에서 제외한 인스턴스)를 쓰는 것이 바람직하다.
+- **이후 binlog 복제로 전환할 때:** 복제의 시작점이 되는 덤프는 일관된 시점이어야 한다. 그때는 writer에서 `consistent:true`로 dump(짧은 `LOCK TABLES`)하거나 Aurora clone/snapshot을 써야 하고, 소스 클러스터에 `binlog_format=ROW`, GTID, binlog 보관 시간 설정이 필요하다. 소스가 2대이므로 multi-source replication(채널 2개)으로 구성한다.

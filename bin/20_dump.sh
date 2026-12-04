@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Aurora reader -> 로컬 EBS 덤프 (util.dumpSchemas, consistent:false)
+#   사용법: 20_dump.sh <RUN_DIR> [설정파일]
+#   DRY_RUN=true 환경변수면 dryRun:true 로 실행 (파일 생성 안 함)
+set -uo pipefail
+source "$(dirname "$0")/../lib/common.sh"
+RUN_DIR="${1:?RUN_DIR 필요}"
+load_config "${2:-}"
+
+[[ "$RUN_DIR" == "$BACKUP_ROOT"/* ]] || die "RUN_DIR는 BACKUP_ROOT 하위여야 함: $RUN_DIR"
+mkdir -p "$RUN_DIR"
+
+DRY="${DRY_RUN:-false}"
+
+build_opts() {
+    local o=""
+    o+="\"threads\":${DUMP_THREADS:-8}"
+    o+=",\"bytesPerChunk\":\"${DUMP_BYTES_PER_CHUNK:-128M}\""
+    o+=",\"compression\":\"${DUMP_COMPRESSION:-zstd}\""
+    o+=",\"consistent\":false"
+    o+=",\"events\":true,\"routines\":true,\"triggers\":true"
+    o+=",\"showProgress\":false"
+    o+=",\"dryRun\":${DRY}"
+    [[ -n "${DUMP_COMPATIBILITY:-}" ]] && o+=",\"compatibility\":$(csv_to_json_array "$DUMP_COMPATIBILITY")"
+    echo "{${o}}"
+}
+
+dump_one() {
+    local s="$1"
+    local uri out t0
+    uri="$(src_uri "$s")"
+    out="$RUN_DIR/$s"
+    t0=$(date +%s)
+
+    # 같은 RUN_DIR로 재실행 시 이전의 불완전한 덤프 제거 (mysqlsh는 빈 디렉터리만 허용)
+    if [[ -e "$out" ]]; then
+        warn "[$s] 기존 출력 디렉터리 제거 후 재덤프: $out"
+        rm -rf -- "$out"
+    fi
+
+    log "[$s] 덤프 시작 ($uri) -> $out"
+    MSB_SCHEMAS="$(csv_to_json_array "$(src_schemas "$s")")" \
+    MSB_OUTPUT="$out" \
+    MSB_OPTIONS="$(build_opts)" \
+        sh_script "$uri" "$LIB_DIR/dump.js"
+    local rc=$?
+
+    if (( rc != 0 )); then
+        err "[$s] 덤프 실패 rc=$rc ($(elapsed "$t0"))"
+        return "$rc"
+    fi
+    if [[ "$DRY" != "true" && ! -f "$out/@.done.json" ]]; then
+        err "[$s] 덤프 완료 표시(@.done.json) 없음"
+        return 1
+    fi
+    log "[$s] 덤프 완료 ($(elapsed "$t0")) size=$(du -sh "$out" 2>/dev/null | cut -f1)"
+}
+
+T0=$(date +%s)
+log "===== DUMP (dryRun=$DRY) ====="
+RC=0
+if [[ "${DUMP_PARALLEL_SOURCES:-true}" == "true" ]]; then
+    declare -A PIDS
+    for s in "${SOURCES[@]}"; do
+        # 소스별 출력은 줄 앞에 [소스명] 접두어를 붙여 한 로그에 섞여도 구분되게 한다
+        dump_one "$s" > >(sed -u "s/^/[$s] /") 2>&1 &
+        PIDS[$s]=$!
+    done
+    for s in "${!PIDS[@]}"; do
+        wait "${PIDS[$s]}" || { err "[$s] 덤프 프로세스 실패"; RC=1; }
+    done
+else
+    for s in "${SOURCES[@]}"; do
+        dump_one "$s" || { RC=1; break; }
+    done
+fi
+
+(( RC == 0 )) || die "DUMP 실패 ($(elapsed "$T0"))"
+log "DUMP 전체 완료 ($(elapsed "$T0"))"

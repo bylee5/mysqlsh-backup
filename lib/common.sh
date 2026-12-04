@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# 공통 함수: 로깅, 설정 로드, mysqlsh 실행, 알림
+# shellcheck disable=SC2034
+
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BASE_DIR="$(dirname "$LIB_DIR")"
+
+# ---------------------------------------------------------------------------
+# 로깅
+# ---------------------------------------------------------------------------
+_ts()  { date '+%Y-%m-%d %H:%M:%S'; }
+log()  { echo "[$(_ts)] [INFO ] $*"; }
+warn() { echo "[$(_ts)] [WARN ] $*" >&2; }
+err()  { echo "[$(_ts)] [ERROR] $*" >&2; }
+die()  { err "$*"; exit 1; }
+
+# 경과 시간 표시: elapsed <시작 epoch>
+elapsed() {
+    local s=$(( $(date +%s) - $1 ))
+    printf '%02dh%02dm%02ds' $((s/3600)) $((s%3600/60)) $((s%60))
+}
+
+# ---------------------------------------------------------------------------
+# 설정
+# ---------------------------------------------------------------------------
+load_config() {
+    local conf="${1:-$BASE_DIR/conf/backup.env}"
+    [[ -f "$conf" ]] || die "설정 파일 없음: $conf"
+    # shellcheck source=/dev/null
+    source "$conf"
+
+    local v
+    for v in MYSQLSH_BIN TARGET_URI BACKUP_ROOT KEEP_DUMPS LOG_DIR LOCK_FILE; do
+        [[ -n "${!v:-}" ]] || die "설정 누락: $v"
+    done
+    (( ${#SOURCES[@]} > 0 )) || die "설정 누락: SOURCES"
+    local s
+    for s in "${SOURCES[@]}"; do
+        [[ -n "$(src_uri "$s")" ]]     || die "설정 누락: SOURCE_${s}_URI"
+        [[ -n "$(src_schemas "$s")" ]] || die "설정 누락: SOURCE_${s}_SCHEMAS"
+    done
+    (( KEEP_DUMPS >= 1 )) || die "KEEP_DUMPS는 1 이상이어야 함"
+}
+
+src_uri()     { local v="SOURCE_${1}_URI";     echo "${!v:-}"; }
+src_schemas() { local v="SOURCE_${1}_SCHEMAS"; echo "${!v:-}"; }
+
+# 모든 소스의 스키마를 한 줄에 하나씩
+all_schemas() {
+    local s
+    for s in "${SOURCES[@]}"; do
+        tr ',' '\n' <<<"$(src_schemas "$s")" | sed 's/^ *//; s/ *$//' | grep -v '^$'
+    done
+}
+
+# "a, b,c" -> ["a","b","c"]
+csv_to_json_array() {
+    local out="" x
+    IFS=',' read -ra parts <<<"$1"
+    for x in "${parts[@]}"; do
+        x="$(sed 's/^ *//; s/ *$//' <<<"$x")"
+        [[ -z "$x" ]] && continue
+        out+="${out:+,}\"${x}\""
+    done
+    echo "[${out}]"
+}
+
+# "a, b" -> 'a','b'  (SQL IN 절용)
+csv_to_sql_in() {
+    local out="" x
+    IFS=',' read -ra parts <<<"$1"
+    for x in "${parts[@]}"; do
+        x="$(sed 's/^ *//; s/ *$//' <<<"$x")"
+        [[ -z "$x" ]] && continue
+        out+="${out:+,}'${x}'"
+    done
+    echo "$out"
+}
+
+# ---------------------------------------------------------------------------
+# mysqlsh 실행
+# ---------------------------------------------------------------------------
+_mysqlsh_base_args() {
+    local args=(--mysql --js --no-wizard)
+    [[ -n "${MYSQLSH_CREDENTIAL_HELPER:-}" ]] && \
+        args+=("--credential-store-helper=${MYSQLSH_CREDENTIAL_HELPER}")
+    printf '%s\n' "${args[@]}"
+}
+
+# sh_script <uri> <js 파일>   (입력은 호출 전에 MSB_* 환경변수로 export)
+# stdin은 /dev/null: 비밀번호가 credential store에 없으면 프롬프트 대기 대신 즉시 실패
+sh_script() {
+    local uri="$1" js="$2"
+    local -a base; mapfile -t base < <(_mysqlsh_base_args)
+    "$MYSQLSH_BIN" "${base[@]}" --uri "$uri" -f "$js" </dev/null
+}
+
+# sh_query <uri> <sql>  -> 탭 구분 행 (헤더 없음)
+sh_query() {
+    local uri="$1" sql="$2" out rc
+    local -a base; mapfile -t base < <(_mysqlsh_base_args)
+    out="$(MSB_SQL="$sql" "$MYSQLSH_BIN" "${base[@]}" --uri "$uri" \
+            -f "$LIB_DIR/query.js" </dev/null 2>&1)"
+    rc=$?
+    if (( rc != 0 )); then
+        err "쿼리 실패 ($uri): $out"
+        return "$rc"
+    fi
+    grep '^ROW	' <<<"$out" | cut -f2- || true
+}
+
+# 단일 값 조회
+sh_scalar() { sh_query "$1" "$2" | head -n1; }
+
+# ---------------------------------------------------------------------------
+# 알림
+# ---------------------------------------------------------------------------
+notify() {
+    local level="$1" msg="$2"
+    [[ -z "${SLACK_WEBHOOK_URL:-}" ]] && return 0
+    local icon=":white_check_mark:"
+    [[ "$level" == "ERROR" ]] && icon=":rotating_light:"
+    [[ "$level" == "WARN"  ]] && icon=":warning:"
+    local text="${icon} [mysqlsh-backup $(hostname -s)] ${msg}"
+    text="${text//\\/\\\\}"; text="${text//\"/\\\"}"
+    curl -sS -m 10 -X POST -H 'Content-Type: application/json' \
+        --data "{\"text\":\"${text}\"}" "$SLACK_WEBHOOK_URL" >/dev/null \
+        || warn "Slack 알림 전송 실패"
+}
