@@ -23,6 +23,7 @@ Aurora B reader ─┘                                   │
 | `bin/40_verify.sh` | 소스↔대상 객체 목록(테이블/뷰/루틴/트리거/이벤트) 비교, 선택적 행 수 비교 |
 | `bin/50_cleanup.sh` | 덤프 보관(KEEP_DUMPS), 로그 보관(LOG_KEEP_DAYS) |
 | `bin/check_upgrade.sh` | (1회성) 소스의 8.4 업그레이드 호환성 점검 |
+| `bin/status.sh` | 실행 중인 백업의 단계, 경과 시간, 소스별 덤프/로드 진행률 보기 |
 | `lib/*.js` | mysqlsh에서 실행하는 JS. 입력은 환경변수(JSON)로 전달 |
 
 ## 1. 사전 준비 (1회)
@@ -103,6 +104,27 @@ bin/run_backup.sh --steps verify --run-dir /backup/mysqlsh/20261204_010000
 ### 성공 판정
 `load`와 `verify`가 모두 통과한 실행 디렉터리에만 `.success`가 생긴다. cleanup은 `.success`가 있는 최신 `KEEP_DUMPS`개만 남기고 나머지(실패한 것 포함)를 지운다.
 `KEEP_DUMPS=0`이면 이번 실행이 성공했을 때 이번 덤프까지 지운다. 덤프 파일은 남지 않고 대상 EC2의 데이터만 남는다. 실패한 실행의 덤프는 다시 로드할 수 있도록 남겨 둔다.
+
+### 진행률 보기
+```bash
+bin/status.sh                    # 한 번 보기
+watch -n 5 bin/status.sh         # 5초마다 갱신
+```
+```
+실행 ID : 20261208_010000    단계: precheck,dump,load,verify,cleanup
+시작    : 2026-12-08 01:00:00    경과: 01h23m10s
+실행 중 : 예
+상태    : 실행 중: load
+
+[dump aurora_a]              완료 (00h41m20s)  (42분 전 갱신)
+[dump aurora_b]              완료 (00h38m02s)  (45분 전 갱신)
+[load aurora_a (schema_a1)]  8 thds loading | 45% (200.1 GB / 445.0 GB), 95.2 MB/s ..., 120 / 300 tables done  (0초 전 갱신)
+[load aurora_b]              대기  (42분 전 갱신)
+```
+- mysqlsh의 진행률 출력(`showProgress`)은 `\r`로 같은 줄을 계속 덮어쓴다. 그대로 로그에 쌓으면 커지므로, 진행률만 떼어 `$LOG_DIR/progress/`의 소스별 파일에 **최신 1줄만** 덮어쓴다.
+- backup 로그에는 `PROGRESS_LOG_INTERVAL`초(기본 600)마다 `[progress]` 한 줄씩만 남긴다. 나중에 속도 추이를 볼 수 있다.
+- GNU awk(gawk)가 필요하다(Amazon Linux 기본). 없으면 진행률 표시만 자동으로 꺼지고 백업은 그대로 동작한다. `SHOW_PROGRESS=false`로 끌 수도 있다.
+- 로드 진행률이 100%로 보인 뒤에도 한동안 계속되는 것은 정상이다. 데이터를 서버로 다 보낸 뒤에도 서버의 적재, 인덱스 생성, ANALYZE가 이어진다.
 
 ### 로그
 | 파일 | 내용 | 정리 |

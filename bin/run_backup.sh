@@ -55,22 +55,34 @@ flock -n 9 || die "다른 백업이 실행 중 (lock: $LOCK_FILE)"
 
 T0=$(date +%s)
 CURRENT="init"
+
+# ---- 상태 파일 (bin/status.sh가 읽음) -----------------------------------------
+# 락을 잡은 뒤에 초기화해야 실행 중인 다른 백업의 상태를 지우지 않는다
+mkdir -p "$PROGRESS_DIR"
+rm -f "$PROGRESS_DIR"/*.txt
+printf 'run_id=%s\nrun_dir=%s\nstart=%s\nlog=%s\nsteps=%s\n' \
+    "$RUN_ID" "$RUN_DIR" "$T0" "$LOG_FILE" "$STEPS" > "$PROGRESS_DIR/run.txt"
+set_state() { printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" > "$PROGRESS_DIR/state.txt"; }
+
 on_exit() {
     local rc=$?
     if (( rc == 0 )); then
+        set_state "성공 ($(elapsed "$T0"))"
         log "===== 전체 성공 ($(elapsed "$T0")) run_dir=$RUN_DIR ====="
         [[ "$DRY" == "true" ]] || notify INFO "백업/복구 성공 ($(elapsed "$T0")) $RUN_DIR"
     else
+        set_state "실패: 단계=$CURRENT ($(elapsed "$T0"))"
         err "===== 실패: 단계=$CURRENT rc=$rc ($(elapsed "$T0")) log=$LOG_FILE ====="
         notify ERROR "백업/복구 실패: 단계=$CURRENT ($(elapsed "$T0")) log=$LOG_FILE"
     fi
 }
 trap on_exit EXIT
 
-log "run_dir=$RUN_DIR steps=$STEPS dry_run=$DRY config=$CONF"
+log "run_dir=$RUN_DIR steps=$STEPS dry_run=$DRY config=$CONF progress=$PROGRESS_ON"
 
 run_step() {
     CURRENT="$1"; shift
+    set_state "실행 중: $CURRENT"
     "$@" || exit 1
 }
 

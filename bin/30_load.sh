@@ -77,7 +77,7 @@ build_opts() {
     o+=",\"loadUsers\":false"
     o+=",\"updateGtidSet\":\"off\""
     o+=",\"resetProgress\":true"
-    o+=",\"showProgress\":false"
+    o+=",\"showProgress\":${PROGRESS_ON}"
     o+=",\"progressFile\":\"$RUN_DIR/load-progress.$tag.json\""
     if [[ -n "$src_schema" ]]; then
         o+=",\"includeSchemas\":[\"$src_schema\"]"
@@ -87,13 +87,13 @@ build_opts() {
 }
 
 load_one() {
-    local s="$1" t0 sc rc
+    local s="$1" t0 sc rc pf="$PROGRESS_DIR/load_$s.txt"
     t0=$(date +%s)
     if [[ -z "$TARGET_SCHEMA_PREFIX" ]]; then
         # 프리픽스 없음: 소스 덤프 하나를 한 번에 적재 (원래 이름 그대로)
         log "[$s] 로드 시작 <- $RUN_DIR/$s"
         MSB_INPUT="$RUN_DIR/$s" MSB_OPTIONS="$(build_opts "$s")" \
-            sh_script "$TARGET_URI" "$LIB_DIR/load.js"
+            sh_script_progress "$TARGET_URI" "$LIB_DIR/load.js" "$pf" "load $s"
         rc=$?
     else
         # 프리픽스 있음: loadDump의 schema 옵션은 스키마 1개씩만 이름을 바꿔 적재할 수 있다
@@ -101,15 +101,23 @@ load_one() {
         while read -r sc; do
             log "[$s] 로드 시작 <- $RUN_DIR/$s ($sc -> $(tgt_schema "$sc"))"
             MSB_INPUT="$RUN_DIR/$s" MSB_OPTIONS="$(build_opts "$s.$sc" "$sc")" \
-                sh_script "$TARGET_URI" "$LIB_DIR/load.js" || { rc=$?; break; }
+                sh_script_progress "$TARGET_URI" "$LIB_DIR/load.js" "$pf" "load $s ($sc)" \
+                || { rc=$?; break; }
         done < <(tr ',' '\n' <<<"$(src_schemas "$s")" | sed 's/^ *//; s/ *$//' | grep -v '^$')
     fi
     if (( rc != 0 )); then
         err "[$s] 로드 실패 rc=$rc ($(elapsed "$t0"))"
+        progress_mark "$pf" "load $s" "실패 ($(elapsed "$t0"))"
         return "$rc"
     fi
+    progress_mark "$pf" "load $s" "완료 ($(elapsed "$t0"))"
     log "[$s] 로드 완료 ($(elapsed "$t0"))"
 }
+
+if [[ "$PROGRESS_ON" == "true" ]]; then
+    mkdir -p "$PROGRESS_DIR"
+    for s in "${SOURCES[@]}"; do progress_mark "$PROGRESS_DIR/load_$s.txt" "load $s" "대기"; done
+fi
 
 RC=0
 if [[ "${LOAD_PARALLEL_SOURCES:-false}" == "true" ]]; then

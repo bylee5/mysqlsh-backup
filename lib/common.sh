@@ -59,6 +59,14 @@ load_config() {
         (( ${#t} <= 64 )) || die "대상 스키마명이 64자를 넘음: $t"
     done < <(all_schemas)
     [[ "$KEEP_DUMPS" =~ ^[0-9]+$ ]] || die "KEEP_DUMPS는 0 이상의 정수여야 함: $KEEP_DUMPS"
+
+    # 진행률: 줄 끝 종류(\r / \n)를 구분해야 해서 GNU awk(RT 변수)가 있어야 켠다
+    PROGRESS_DIR="$LOG_DIR/progress"
+    PROGRESS_ON=false
+    if [[ "${SHOW_PROGRESS:-true}" == "true" ]] && awk --version 2>/dev/null | grep -q 'GNU Awk'; then
+        PROGRESS_ON=true
+    fi
+    [[ "${PROGRESS_LOG_INTERVAL:-600}" =~ ^[0-9]+$ ]] || die "PROGRESS_LOG_INTERVAL은 0 이상의 정수(초): $PROGRESS_LOG_INTERVAL"
 }
 
 src_uri()     { local v="SOURCE_${1}_URI";     echo "${!v:-}"; }
@@ -124,6 +132,50 @@ sh_script() {
     local uri="$1" js="$2"
     local -a base; mapfile -t base < <(_mysqlsh_base_args)
     "$MYSQLSH_BIN" "${base[@]}" --uri "$uri" -f "$js" </dev/null
+}
+
+# ---------------------------------------------------------------------------
+# 진행률
+# ---------------------------------------------------------------------------
+# mysqlsh의 showProgress 출력은 "\r"로 같은 줄을 계속 덮어쓴다 (파일로 보내도 동일).
+# progress_filter <진행 파일> <라벨>
+#   - "\r"로 끝나는 조각(진행률)  -> <진행 파일>에 최신 1줄만 덮어씀 (status.sh가 읽음)
+#                                   + PROGRESS_LOG_INTERVAL초마다 로그에 "[progress]" 한 줄
+#   - "\n"로 끝나는 줄(일반 출력) -> 그대로 stdout (로그)
+progress_filter() {
+    local pf="$1" label="$2"
+    awk -v pf="$pf" -v label="$label" -v every="${PROGRESS_LOG_INTERVAL:-600}" '
+        BEGIN { RS = "\r|\n"; last = 0 }
+        {
+            if (RT == "\r") {
+                line = $0; gsub(/^[ \t]+|[ \t]+$/, "", line)
+                if (line == "") next
+                printf "%s\t%s\t%s\n", strftime("%Y-%m-%d %H:%M:%S"), label, line > pf
+                close(pf)
+                if (every > 0 && systime() - last >= every) {
+                    print "[progress] " label ": " line; fflush(); last = systime()
+                }
+                next
+            }
+            print; fflush()
+        }'
+}
+
+# 진행 파일에 최종 상태 기록:  progress_mark <진행 파일> <라벨> <메시지>
+progress_mark() {
+    [[ "$PROGRESS_ON" == "true" ]] || return 0
+    printf '%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$2" "$3" > "$1"
+}
+
+# sh_script와 같지만, 진행률이 켜져 있으면 출력을 progress_filter로 거른다
+#   sh_script_progress <uri> <js> <진행 파일> <라벨>
+sh_script_progress() {
+    local uri="$1" js="$2" pf="$3" label="$4"
+    if [[ "$PROGRESS_ON" == "true" ]]; then
+        sh_script "$uri" "$js" 2>&1 | progress_filter "$pf" "$label"
+        return "${PIPESTATUS[0]}"
+    fi
+    sh_script "$uri" "$js"
 }
 
 # sh_query <uri> <sql>  -> 탭 구분 행 (헤더 없음)

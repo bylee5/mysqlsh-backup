@@ -20,6 +20,12 @@ if [[ "$(printf '%s\n' "8.4.0" "$SH_VER" | sort -V | head -n1)" != "8.4.0" ]]; t
     fail "mysqlsh는 8.4.0 이상이어야 함 (대상 서버 버전 이상)"
 fi
 
+if [[ "${SHOW_PROGRESS:-true}" == "true" && "$PROGRESS_ON" != "true" ]]; then
+    warn "SHOW_PROGRESS=true 이지만 GNU awk(gawk)가 없어 진행률 표시를 끔"
+else
+    log "진행률 표시: $PROGRESS_ON (bin/status.sh)"
+fi
+
 # ---- 대상 ------------------------------------------------------------------
 TGT_VER="$(sh_scalar "$TARGET_URI" "SELECT @@version")" || die "대상 접속 실패: $TARGET_URI"
 log "대상 버전: $TGT_VER ($TARGET_URI)"
