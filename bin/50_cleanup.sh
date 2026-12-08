@@ -8,6 +8,7 @@ source "$(dirname "$0")/../lib/common.sh"
 MODE="after"
 if [[ "${1:-}" == "--before-dump" ]]; then MODE="before"; shift; fi
 RUN_DIR="${1:?RUN_DIR 필요}"
+RUN_DIR="$(sed -E 's#/+#/#g; s#(.)/$#\1#' <<<"$RUN_DIR")"   # "a//b/" -> "a/b"
 load_config "${2:-}"
 
 log "===== CLEANUP ($MODE) ====="
@@ -19,8 +20,9 @@ list_runs() {
 }
 
 remove_run() {
-    local d="$1"
-    [[ "$d" == "$BACKUP_ROOT"/* && "$d" != "$RUN_DIR" ]] || { warn "삭제 건너뜀: $d"; return; }
+    local d="$1" allow_current="${2:-false}"
+    [[ "$d" == "$BACKUP_ROOT"/* ]] || { warn "삭제 건너뜀: $d"; return; }
+    [[ "$d" != "$RUN_DIR" || "$allow_current" == "true" ]] || { warn "삭제 건너뜀: $d"; return; }
     log "삭제: $d ($(du -sh "$d" 2>/dev/null | cut -f1))"
     rm -rf -- "$d"
 }
@@ -31,11 +33,19 @@ if [[ "$MODE" == "before" ]]; then
     done < <(list_runs)
 else
     # 성공 표시(.success)가 있는 실행 중 최신 KEEP_DUMPS개 유지, 나머지(실패 포함) 삭제
-    mapfile -t KEEP < <(list_runs | while read -r d; do [[ -f "$d/.success" ]] && echo "$d"; done \
-                        | tail -n "$KEEP_DUMPS")
+    # KEEP_DUMPS=0: 이번 실행이 성공했으면 이번 덤프까지 모두 삭제 (덤프 파일을 남기지 않음)
+    KEEP=()
+    if (( KEEP_DUMPS > 0 )); then
+        mapfile -t KEEP < <(list_runs | while read -r d; do [[ -f "$d/.success" ]] && echo "$d"; done \
+                            | tail -n "$KEEP_DUMPS")
+    elif [[ -f "$RUN_DIR/.success" ]]; then
+        remove_run "$RUN_DIR" true
+    else
+        warn "KEEP_DUMPS=0 이지만 이번 실행이 성공 표시가 없어 이번 덤프는 남김: $RUN_DIR"
+    fi
     while read -r d; do
         [[ -z "$d" || "$d" == "$RUN_DIR" ]] && continue
-        printf '%s\n' "${KEEP[@]}" | grep -qxF "$d" && continue
+        (( ${#KEEP[@]} )) && printf '%s\n' "${KEEP[@]}" | grep -qxF "$d" && continue
         remove_run "$d"
     done < <(list_runs)
 fi

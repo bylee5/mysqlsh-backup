@@ -33,13 +33,16 @@ load_config() {
     for v in MYSQLSH_BIN TARGET_URI BACKUP_ROOT KEEP_DUMPS LOG_DIR LOCK_FILE; do
         [[ -n "${!v:-}" ]] || die "설정 누락: $v"
     done
+    # 끝의 '/' 제거 ("/data/backup/" -> "/data/backup"): 경로 비교가 어긋나지 않도록
+    while [[ "$BACKUP_ROOT" == */ && "$BACKUP_ROOT" != "/" ]]; do BACKUP_ROOT="${BACKUP_ROOT%/}"; done
+    [[ "$BACKUP_ROOT" == /?* ]] || die "BACKUP_ROOT는 '/'가 아닌 절대 경로여야 함: $BACKUP_ROOT"
     (( ${#SOURCES[@]} > 0 )) || die "설정 누락: SOURCES"
     local s
     for s in "${SOURCES[@]}"; do
         [[ -n "$(src_uri "$s")" ]]     || die "설정 누락: SOURCE_${s}_URI"
         [[ -n "$(src_schemas "$s")" ]] || die "설정 누락: SOURCE_${s}_SCHEMAS"
     done
-    (( KEEP_DUMPS >= 1 )) || die "KEEP_DUMPS는 1 이상이어야 함"
+    [[ "$KEEP_DUMPS" =~ ^[0-9]+$ ]] || die "KEEP_DUMPS는 0 이상의 정수여야 함: $KEEP_DUMPS"
 }
 
 src_uri()     { local v="SOURCE_${1}_URI";     echo "${!v:-}"; }

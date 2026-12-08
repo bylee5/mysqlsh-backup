@@ -102,6 +102,7 @@ bin/run_backup.sh --steps verify --run-dir /backup/mysqlsh/20261204_010000
 
 ### 성공 판정
 `load`와 `verify`가 모두 통과한 실행 디렉터리에만 `.success`가 생긴다. cleanup은 `.success`가 있는 최신 `KEEP_DUMPS`개만 남기고 나머지(실패한 것 포함)를 지운다.
+`KEEP_DUMPS=0`이면 이번 실행이 성공했을 때 이번 덤프까지 지운다. 덤프 파일은 남지 않고 대상 EC2의 데이터만 남는다. 실패한 실행의 덤프는 다시 로드할 수 있도록 남겨 둔다.
 
 ### redo log 수동 복구
 `LOAD_DISABLE_REDO_LOG=true`이면 로드하는 동안 redo log를 끄고, 끝나면(실패해도) trap에서 다시 켠다. 프로세스가 `kill -9` 등으로 강제 종료되었다면 아래로 확인하고 직접 켠다.

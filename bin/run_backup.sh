@@ -38,7 +38,7 @@ if [[ -z "$RUN_DIR" ]]; then
     has_step dump || die "dump 단계 없이 실행하려면 --run-dir 지정 필요"
     RUN_DIR="$BACKUP_ROOT/$RUN_ID"
 else
-    RUN_DIR="${RUN_DIR%/}"
+    RUN_DIR="$(sed -E 's#/+#/#g; s#(.)/$#\1#' <<<"$RUN_DIR")"   # "a//b/" -> "a/b"
     [[ -d "$RUN_DIR" ]] || die "RUN_DIR 없음: $RUN_DIR"
 fi
 
