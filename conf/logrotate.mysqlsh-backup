@@ -1,0 +1,25 @@
+# logrotate 설정: mysqlsh 기본 로그 (~/.mysqlsh/mysqlsh.log)
+#
+# 설치:  sudo cp conf/logrotate.mysqlsh-backup /etc/logrotate.d/mysqlsh-backup
+#        sudo chmod 644 /etc/logrotate.d/mysqlsh-backup
+# 점검:  sudo logrotate -d /etc/logrotate.d/mysqlsh-backup      (실제로는 아무것도 안 함)
+# 즉시:  sudo logrotate -f /etc/logrotate.d/mysqlsh-backup      (지금 한 번 회전)
+#
+# run_backup.sh가 남기는 로그(LOG_DIR/backup_*.log, mysqlsh_*.log)는 실행마다 파일이 따로 생기고
+# 50_cleanup.sh가 LOG_KEEP_DAYS 기준으로 지우므로 여기서 다루지 않는다.
+# 이 파일은 사람이 mysqlsh를 직접 실행하거나, 개별 단계 스크립트(bin/10_precheck.sh 등)를
+# 단독으로 실행할 때 쌓이는 기본 로그를 위한 것이다.
+#
+# 백업을 root가 아닌 계정으로 실행한다면 경로를 그 계정의 홈으로 바꾼다 (예: /home/ec2-user/...)
+
+/root/.mysqlsh/mysqlsh.log {
+    weekly
+    rotate 4
+    maxsize 100M
+    compress
+    delaycompress
+    missingok
+    notifempty
+    # mysqlsh가 파일을 열고 있어도 안전하도록 복사 후 비움
+    copytruncate
+}

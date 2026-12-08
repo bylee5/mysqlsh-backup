@@ -46,6 +46,8 @@ fi
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/backup_${RUN_ID}.log"
 exec > >(tee -a "$LOG_FILE") 2>&1
+# mysqlsh 자체 로그도 실행별 파일로 분리 → 50_cleanup.sh가 LOG_KEEP_DAYS 기준으로 함께 정리
+export MYSQLSH_LOG_FILE="$LOG_DIR/mysqlsh_${RUN_ID}.log"
 
 # ---- 중복 실행 방지 ------------------------------------------------------------
 exec 9>"$LOCK_FILE" || die "락 파일 생성 실패: $LOCK_FILE"

@@ -104,6 +104,25 @@ bin/run_backup.sh --steps verify --run-dir /backup/mysqlsh/20261204_010000
 `load`와 `verify`가 모두 통과한 실행 디렉터리에만 `.success`가 생긴다. cleanup은 `.success`가 있는 최신 `KEEP_DUMPS`개만 남기고 나머지(실패한 것 포함)를 지운다.
 `KEEP_DUMPS=0`이면 이번 실행이 성공했을 때 이번 덤프까지 지운다. 덤프 파일은 남지 않고 대상 EC2의 데이터만 남는다. 실패한 실행의 덤프는 다시 로드할 수 있도록 남겨 둔다.
 
+### 로그
+| 파일 | 내용 | 정리 |
+|------|------|------|
+| `$LOG_DIR/backup_<RUN_ID>.log` | 실행 전체 로그 (단계별 결과, 로드 경고 건수와 예시 몇 줄) | `LOG_KEEP_DAYS`일 후 자동 삭제 |
+| `$LOG_DIR/mysqlsh_<RUN_ID>.log` | mysqlsh 자체 로그 (`MYSQLSH_LOG_LEVEL` 기준) | `LOG_KEEP_DAYS`일 후 자동 삭제 |
+| `~/.mysqlsh/mysqlsh.log` | mysqlsh를 직접 실행하거나 단계 스크립트를 단독으로 실행할 때 쓰는 기본 로그 | logrotate (아래) |
+
+- `MYSQLSH_LOG_LEVEL="error"`(기본): 소스의 잘못된 ENUM 값 등으로 매일 반복되는 로드 경고(1265)를 mysqlsh 로그에 남기지 않는다. Docker 테스트에서 경고 약 4천 건 기준으로 `warning`일 때 765KB, `error`일 때 0바이트였다.
+- 경고를 자세히 조사해야 할 때만 `warning`으로 바꾼다.
+
+logrotate 설치 (백업을 root가 아닌 계정으로 실행하면 파일 안의 경로를 수정):
+```bash
+sudo cp conf/logrotate.mysqlsh-backup /etc/logrotate.d/mysqlsh-backup
+sudo chmod 644 /etc/logrotate.d/mysqlsh-backup
+sudo logrotate -d /etc/logrotate.d/mysqlsh-backup    # 점검 (변경 없음)
+sudo logrotate -f /etc/logrotate.d/mysqlsh-backup    # 지금 쌓인 큰 로그를 바로 회전
+```
+주 1회 또는 100MB를 넘으면 회전하고, 압축해서 4개까지 보관한다.
+
 ### redo log 수동 복구
 `LOAD_DISABLE_REDO_LOG=true`이면 로드하는 동안 redo log를 끄고, 끝나면(실패해도) trap에서 다시 켠다. 프로세스가 `kill -9` 등으로 강제 종료되었다면 아래로 확인하고 직접 켠다.
 ```sql

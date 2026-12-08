@@ -52,7 +52,7 @@ fi
 
 # 로그 정리
 if [[ -d "$LOG_DIR" ]]; then
-    find "$LOG_DIR" -maxdepth 1 -type f -name 'backup_*.log' -mtime +"${LOG_KEEP_DAYS:-30}" \
-        -print -delete | sed 's/^/로그 삭제: /'
+    find "$LOG_DIR" -maxdepth 1 -type f \( -name 'backup_*.log' -o -name 'mysqlsh_*.log' \) \
+        -mtime +"${LOG_KEEP_DAYS:-30}" -print -delete | sed 's/^/로그 삭제: /'
 fi
 log "CLEANUP 완료 (남은 덤프: $(list_runs | wc -l)개, 디스크 여유: $(df -h "$BACKUP_ROOT" | awk 'NR==2{print $4}'))"

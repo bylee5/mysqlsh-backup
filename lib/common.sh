@@ -106,6 +106,9 @@ _mysqlsh_base_args() {
     local args=(--mysql --js --no-wizard)
     [[ -n "${MYSQLSH_CREDENTIAL_HELPER:-}" ]] && \
         args+=("--credential-store-helper=${MYSQLSH_CREDENTIAL_HELPER}")
+    [[ -n "${MYSQLSH_LOG_LEVEL:-}" ]] && args+=("--log-level=${MYSQLSH_LOG_LEVEL}")
+    # run_backup.sh가 실행별 파일(LOG_DIR/mysqlsh_<RUN_ID>.log)로 지정. 없으면 mysqlsh 기본(~/.mysqlsh/mysqlsh.log)
+    [[ -n "${MYSQLSH_LOG_FILE:-}" ]] && args+=("--log-file=${MYSQLSH_LOG_FILE}")
     printf '%s\n' "${args[@]}"
 }
 
