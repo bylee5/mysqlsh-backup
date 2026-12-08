@@ -12,8 +12,18 @@ export LC_ALL=C
 T0=$(date +%s)
 log "===== VERIFY ====="
 
+# objects_sql <IN 목록> [tables]
+#   tables: 일반 테이블만 (DUMP_TABLES_ONLY=true일 때 소스 쪽 기대 목록)
+#   그 외 : 테이블/뷰/루틴/트리거/이벤트 전부
 objects_sql() {
-    local in="$1"
+    local in="$1" mode="${2:-all}"
+    if [[ "$mode" == "tables" ]]; then
+        cat <<SQL
+SELECT TABLE_SCHEMA, 'TABLE', TABLE_NAME
+  FROM information_schema.TABLES WHERE TABLE_SCHEMA IN ($in) AND TABLE_TYPE <> 'VIEW'
+SQL
+        return
+    fi
     cat <<SQL
 SELECT TABLE_SCHEMA, IF(TABLE_TYPE='VIEW','VIEW','TABLE'), TABLE_NAME
   FROM information_schema.TABLES   WHERE TABLE_SCHEMA   IN ($in)
@@ -30,28 +40,39 @@ SQL
 }
 
 # ---- 1) 객체 목록 비교 -------------------------------------------------------
+# DUMP_TABLES_ONLY=true: 소스는 테이블만 기대 목록으로 쓰고, 대상은 전체 객체를 조회한다.
+# → 대상에 뷰/루틴/트리거/이벤트가 남아 있으면 "대상에만"으로 잡힌다.
+SRC_MODE=all
+[[ "${DUMP_TABLES_ONLY:-false}" == "true" ]] && SRC_MODE=tables
+log "비교 범위: $([[ $SRC_MODE == tables ]] && echo '테이블만 (DUMP_TABLES_ONLY=true)' || echo '테이블/뷰/루틴/트리거/이벤트')"
+
 : > "$VDIR/source_objects.tsv"
 for s in "${SOURCES[@]}"; do
-    sh_query "$(src_uri "$s")" "$(objects_sql "$(csv_to_sql_in "$(src_schemas "$s")")")" \
+    sh_query "$(src_uri "$s")" "$(objects_sql "$(csv_to_sql_in "$(src_schemas "$s")")" "$SRC_MODE")" \
         >> "$VDIR/source_objects.tsv" || die "[$s] 소스 객체 조회 실패"
 done
 sort -o "$VDIR/source_objects.tsv" "$VDIR/source_objects.tsv"
 
-ALL_IN="$(csv_to_sql_in "$(all_schemas | paste -sd,)")"
+# 소스 스키마명에 TARGET_SCHEMA_PREFIX를 붙여 대상 이름 기준으로 맞춘다 (비교용)
+add_prefix() { awk -F'\t' -v p="$TARGET_SCHEMA_PREFIX" 'BEGIN{OFS="\t"} {$1=p $1; print}' "$@"; }
+add_prefix "$VDIR/source_objects.tsv" | sort > "$VDIR/source_objects.mapped.tsv"
+[[ -n "$TARGET_SCHEMA_PREFIX" ]] && log "대상 스키마 프리픽스: '$TARGET_SCHEMA_PREFIX' (소스 schema_x ↔ 대상 ${TARGET_SCHEMA_PREFIX}schema_x)"
+
+ALL_IN="$(csv_to_sql_in "$(all_target_schemas | paste -sd,)")"
 sh_query "$TARGET_URI" "$(objects_sql "$ALL_IN")" | sort > "$VDIR/target_objects.tsv" \
     || die "대상 객체 조회 실패"
 
 RESULT=0
-log "객체 수 (스키마/유형별, 소스 | 대상):"
+log "객체 수 (대상 스키마/유형별, 소스 | 대상):"
 join -a1 -a2 -e0 -o 0,1.2,2.2 \
-    <(awk -F'\t' '{print $1"/"$2}' "$VDIR/source_objects.tsv" | sort | uniq -c | awk '{print $2, $1}') \
+    <(awk -F'\t' '{print $1"/"$2}' "$VDIR/source_objects.mapped.tsv" | sort | uniq -c | awk '{print $2, $1}') \
     <(awk -F'\t' '{print $1"/"$2}' "$VDIR/target_objects.tsv" | sort | uniq -c | awk '{print $2, $1}') \
   | while read -r k a b; do
         printf '    %-40s %8s | %-8s %s\n' "$k" "$a" "$b" "$([[ $a == "$b" ]] || echo '<-- 불일치')"
     done
 
-{ comm -23 "$VDIR/source_objects.tsv" "$VDIR/target_objects.tsv" | sed 's/^/소스에만\t/'
-  comm -13 "$VDIR/source_objects.tsv" "$VDIR/target_objects.tsv" | sed 's/^/대상에만\t/'
+{ comm -23 "$VDIR/source_objects.mapped.tsv" "$VDIR/target_objects.tsv" | sed 's/^/소스에만\t/'
+  comm -13 "$VDIR/source_objects.mapped.tsv" "$VDIR/target_objects.tsv" | sed 's/^/대상에만\t/'
 } > "$VDIR/objects.diff"
 if [[ -s "$VDIR/objects.diff" ]]; then
     err "객체 목록 불일치 (덤프 이후 DDL이 있었을 수도 있음). 상세: $VDIR/objects.diff"
@@ -94,7 +115,7 @@ if [[ "${VERIFY_ROWCOUNT:-false}" == "true" ]]; then
         err "행 수 조회 실패"
         RESULT=1
     else
-        cat "$VDIR"/src_*.rows | sort > "$VDIR/source_rows.tsv"
+        cat "$VDIR"/src_*.rows | add_prefix | sort > "$VDIR/source_rows.tsv"
         join -t $'\t' -a1 -a2 -e MISSING -o 0,1.2,2.2 \
             <(awk -F'\t' '{print $1"."$2"\t"$3}' "$VDIR/source_rows.tsv" | sort) \
             <(awk -F'\t' '{print $1"."$2"\t"$3}' "$VDIR/target_rows.tsv" | sort) \

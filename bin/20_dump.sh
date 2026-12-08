@@ -12,13 +12,31 @@ mkdir -p "$RUN_DIR"
 
 DRY="${DRY_RUN:-false}"
 
+TABLES_ONLY="${DUMP_TABLES_ONLY:-false}"
+
+# 소스의 뷰 목록 -> excludeTables용 JSON 배열 ["`s`.`v`", ...]
+# (dumpSchemas에는 뷰만 끄는 옵션이 없어서 excludeTables에 뷰 이름을 넣는다)
+view_excludes_json() {
+    local uri="$1" in="$2" rows
+    rows="$(sh_query "$uri" \
+        "SELECT CONCAT('\"\`', REPLACE(TABLE_SCHEMA,'\`','\`\`'), '\`.\`', REPLACE(TABLE_NAME,'\`','\`\`'), '\`\"')
+           FROM information_schema.VIEWS WHERE TABLE_SCHEMA IN ($in)")" || return 1
+    echo "[$(paste -sd, <<<"$rows")]"
+}
+
 build_opts() {
-    local o=""
+    local s="$1" o="" views
     o+="\"threads\":${DUMP_THREADS:-8}"
     o+=",\"bytesPerChunk\":\"${DUMP_BYTES_PER_CHUNK:-128M}\""
     o+=",\"compression\":\"${DUMP_COMPRESSION:-zstd}\""
     o+=",\"consistent\":false"
-    o+=",\"events\":true,\"routines\":true,\"triggers\":true"
+    if [[ "$TABLES_ONLY" == "true" ]]; then
+        o+=",\"events\":false,\"routines\":false,\"triggers\":false"
+        views="$(view_excludes_json "$(src_uri "$s")" "$(csv_to_sql_in "$(src_schemas "$s")")")" || return 1
+        [[ "$views" != "[]" ]] && o+=",\"excludeTables\":${views}"
+    else
+        o+=",\"events\":true,\"routines\":true,\"triggers\":true"
+    fi
     o+=",\"showProgress\":false"
     o+=",\"dryRun\":${DRY}"
     [[ -n "${DUMP_COMPATIBILITY:-}" ]] && o+=",\"compatibility\":$(csv_to_json_array "$DUMP_COMPATIBILITY")"
@@ -38,10 +56,13 @@ dump_one() {
         rm -rf -- "$out"
     fi
 
-    log "[$s] 덤프 시작 ($uri) -> $out"
+    local opts
+    opts="$(build_opts "$s")" || { err "[$s] 덤프 옵션 생성 실패 (뷰 목록 조회)"; return 1; }
+
+    log "[$s] 덤프 시작 ($uri) -> $out (tablesOnly=$TABLES_ONLY)"
     MSB_SCHEMAS="$(csv_to_json_array "$(src_schemas "$s")")" \
     MSB_OUTPUT="$out" \
-    MSB_OPTIONS="$(build_opts)" \
+    MSB_OPTIONS="$opts" \
         sh_script "$uri" "$LIB_DIR/dump.js"
     local rc=$?
 

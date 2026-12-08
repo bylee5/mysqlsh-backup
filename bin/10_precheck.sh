@@ -25,6 +25,7 @@ TGT_VER="$(sh_scalar "$TARGET_URI" "SELECT @@version")" || die "대상 접속 �
 log "대상 버전: $TGT_VER ($TARGET_URI)"
 [[ "$TGT_VER" == 8.4.* ]] || warn "대상이 8.4.x가 아님: $TGT_VER"
 
+log "대상 스키마: $(all_target_schemas | paste -sd, | sed 's/,/, /g')"
 TGT_DATADIR="$(sh_scalar "$TARGET_URI" "SELECT @@datadir")"
 TGT_SRPK="$(sh_scalar "$TARGET_URI" "SELECT @@sql_require_primary_key")"
 [[ "$TGT_SRPK" == "1" ]] && fail "대상 sql_require_primary_key=ON: PK 없는 테이블 로드가 실패하므로 OFF로 변경 필요"
@@ -83,7 +84,7 @@ log "덤프 디스크: 여유 $(human "$FREE_DUMP") (+삭제예정 $(human "$OLD
 # ---- 대상 데이터 디스크 ------------------------------------------------------
 tgt_host="$(sed -E 's#^[a-z]+://##; s#^[^@]*@##; s#[:/].*$##' <<<"$TARGET_URI")"
 if [[ "$tgt_host" =~ ^(127\.0\.0\.1|localhost|::1)$ ]] && [[ -d "$TGT_DATADIR" ]]; then
-    ALL_IN="$(csv_to_sql_in "$(all_schemas | paste -sd,)")"
+    ALL_IN="$(csv_to_sql_in "$(all_target_schemas | paste -sd,)")"
     CUR="$(sh_scalar "$TARGET_URI" \
         "SELECT COALESCE(SUM(DATA_LENGTH+INDEX_LENGTH),0) FROM information_schema.TABLES WHERE TABLE_SCHEMA IN ($ALL_IN)")"
     FREE_TGT="$(disk_free "$TGT_DATADIR")"

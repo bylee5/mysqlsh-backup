@@ -62,11 +62,13 @@ fi
 while read -r sc; do
     log "DROP DATABASE IF EXISTS \`$sc\`"
     sh_query "$TARGET_URI" "DROP DATABASE IF EXISTS \`$sc\`" >/dev/null || die "DROP 실패: $sc"
-done < <(all_schemas)
+done < <(all_target_schemas)
 
 # ---- 로드 -------------------------------------------------------------------
+# build_opts <진행파일 이름> [원본 스키마]
+#   원본 스키마를 주면 그 스키마만 골라(includeSchemas) 프리픽스가 붙은 이름(schema)으로 적재
 build_opts() {
-    local s="$1" o=""
+    local tag="$1" src_schema="${2:-}" o=""
     o+="\"threads\":${LOAD_THREADS:-16}"
     o+=",\"deferTableIndexes\":\"${LOAD_DEFER_INDEXES:-all}\""
     o+=",\"analyzeTables\":\"${LOAD_ANALYZE_TABLES:-off}\""
@@ -76,17 +78,32 @@ build_opts() {
     o+=",\"updateGtidSet\":\"off\""
     o+=",\"resetProgress\":true"
     o+=",\"showProgress\":false"
-    o+=",\"progressFile\":\"$RUN_DIR/load-progress.$s.json\""
+    o+=",\"progressFile\":\"$RUN_DIR/load-progress.$tag.json\""
+    if [[ -n "$src_schema" ]]; then
+        o+=",\"includeSchemas\":[\"$src_schema\"]"
+        o+=",\"schema\":\"$(tgt_schema "$src_schema")\""
+    fi
     echo "{${o}}"
 }
 
 load_one() {
-    local s="$1" t0
+    local s="$1" t0 sc rc
     t0=$(date +%s)
-    log "[$s] 로드 시작 <- $RUN_DIR/$s"
-    MSB_INPUT="$RUN_DIR/$s" MSB_OPTIONS="$(build_opts "$s")" \
-        sh_script "$TARGET_URI" "$LIB_DIR/load.js"
-    local rc=$?
+    if [[ -z "$TARGET_SCHEMA_PREFIX" ]]; then
+        # 프리픽스 없음: 소스 덤프 하나를 한 번에 적재 (원래 이름 그대로)
+        log "[$s] 로드 시작 <- $RUN_DIR/$s"
+        MSB_INPUT="$RUN_DIR/$s" MSB_OPTIONS="$(build_opts "$s")" \
+            sh_script "$TARGET_URI" "$LIB_DIR/load.js"
+        rc=$?
+    else
+        # 프리픽스 있음: loadDump의 schema 옵션은 스키마 1개씩만 이름을 바꿔 적재할 수 있다
+        rc=0
+        while read -r sc; do
+            log "[$s] 로드 시작 <- $RUN_DIR/$s ($sc -> $(tgt_schema "$sc"))"
+            MSB_INPUT="$RUN_DIR/$s" MSB_OPTIONS="$(build_opts "$s.$sc" "$sc")" \
+                sh_script "$TARGET_URI" "$LIB_DIR/load.js" || { rc=$?; break; }
+        done < <(tr ',' '\n' <<<"$(src_schemas "$s")" | sed 's/^ *//; s/ *$//' | grep -v '^$')
+    fi
     if (( rc != 0 )); then
         err "[$s] 로드 실패 rc=$rc ($(elapsed "$t0"))"
         return "$rc"

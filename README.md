@@ -116,11 +116,39 @@ ALTER INSTANCE ENABLE INNODB REDO_LOG;
 ### 대상 사용 불가 시간
 매일 로드하는 동안(DROP부터 로드 완료까지) 대상의 4개 스키마는 비어 있거나 일부만 적재된 상태다.
 
-## 5. 주의사항
+## 5. 테이블만 백업/복구 (`DUMP_TABLES_ONLY`)
+
+`DUMP_TABLES_ONLY=true`이면 **테이블(구조+데이터)만** 백업하고 복구한다.
+
+| 객체 | 처리 |
+|------|------|
+| 테이블 | 포함 |
+| 이벤트 / 함수·프로시저 / 트리거 | `events` / `routines` / `triggers: false` |
+| 뷰 | 덤프 직전에 소스의 뷰 목록을 조회해 `excludeTables`에 넣어 제외 (뷰만 끄는 옵션이 없음) |
+
+- 대상은 스키마를 DROP한 뒤 다시 만들기 때문에, 제외된 객체는 대상에 남지 않는다.
+- **검증:** 소스는 테이블 목록만, 대상은 전체 객체 목록을 조회해 비교한다. 대상에 뷰·루틴·트리거·이벤트가 하나라도 있으면 "대상에만"으로 표시되고 검증이 실패한다.
+- **장점:** 계정을 옮기지 않아서 생기던 DEFINER 오류(1449)와, 백업 서버에서 이벤트가 실행될 위험이 없어진다.
+- **한계:** 대상 EC2를 복구 원본으로 쓸 때 뷰·루틴·트리거·이벤트 정의는 들어 있지 않다. 필요하면 소스에서 따로 확보해야 한다.
+
+## 6. 대상 스키마명 프리픽스 (`TARGET_SCHEMA_PREFIX`)
+
+`TARGET_SCHEMA_PREFIX="bk_"`이면 소스의 `schema_a1`을 대상에 `bk_schema_a1`로 복구한다. 비워 두면 원래 이름 그대로 복구한다.
+
+- **동작:** `loadDump`의 `schema` 옵션은 스키마 1개씩만 이름을 바꿔 적재할 수 있다. 그래서 프리픽스가 있으면 스키마마다 `includeSchemas:[원본]` + `schema:"프리픽스+원본"`으로 나눠 로드한다(소스당 2번).
+- **DROP 대상:** 프리픽스가 붙은 이름(`bk_*`)만 DROP한다. 원래 이름의 스키마가 대상에 있어도 건드리지 않는다.
+- **검증:** 소스 스키마명에 프리픽스를 붙여 대상과 비교한다.
+- **뷰:** 뷰 정의 안의 자기 스키마 참조(`schema_a1.orders`)는 mysqlsh가 `bk_schema_a1.orders`로 바꿔 준다(mysqlsh 8.4.10에서 확인).
+- **확인하지 않은 것:** 다른 스키마를 참조하는 뷰(예: `schema_a1`의 뷰가 `schema_a2`를 참조)와, 루틴·트리거 본문 안에 스키마 이름을 직접 적은 SQL은 바뀌지 않고 원래 이름을 가리킬 수 있다. `DUMP_TABLES_ONLY=true`이면 해당하지 않는다.
+- **프리픽스 규칙:** 영문, 숫자, `_`만 쓸 수 있고, 프리픽스를 붙인 이름은 64자 이하여야 한다.
+- **프리픽스를 바꾸면:** 이전 이름의 스키마는 대상에 그대로 남는다. 필요 없으면 직접 DROP한다.
+
+## 7. 주의사항
 
 - **일관성:** `consistent:false`이므로 테이블마다 덤프된 시점이 다르다. 운영 중 쓰기가 계속되므로 행 수 비교(`VERIFY_ROWCOUNT`)는 허용 오차(%) 기준으로 판정한다. 이 비교는 reader에서 `COUNT(*)`를 돌리므로 기본값은 off다.
 - **DEFINER:** 계정을 옮기지 않으므로 DEFINER가 지정된 뷰/루틴/트리거는 대상에서 실행할 때 `ERROR 1449 (definer does not exist)`가 난다. 로드 자체는 성공한다. 대상에서 실행해야 한다면 아래 중 하나를 고른다.
   1. 대상에 같은 이름의 계정을 잠긴 상태로 만든다 (`CREATE USER 'app'@'%' ACCOUNT LOCK;` + 필요한 권한) — 원본 정의를 그대로 유지
   2. `DUMP_COMPATIBILITY="strip_definers"` — DEFINER를 제거하고 `SQL SECURITY INVOKER`로 바꾼다 (원본과 동작이 달라질 수 있음)
+- **이벤트 (`DUMP_TABLES_ONLY=false`일 때):** 소스에서 ENABLED인 이벤트는 대상에도 ENABLED로 만들어진다. 대상의 `event_scheduler`가 ON(8.4 기본값)이면 백업 서버에서 이벤트가 실제로 실행되어 데이터를 바꾼다. 대상에서 `SET PERSIST event_scheduler = OFF;`로 꺼 둔다.
 - **Aurora reader 부하:** 덤프하는 동안 reader의 CPU/네트워크 사용량이 올라간다. 서비스 트래픽을 받지 않는 reader(custom endpoint에서 제외한 인스턴스)를 쓰는 것이 바람직하다.
 - **이후 binlog 복제로 전환할 때:** 복제의 시작점이 되는 덤프는 일관된 시점이어야 한다. 그때는 writer에서 `consistent:true`로 dump(짧은 `LOCK TABLES`)하거나 Aurora clone/snapshot을 써야 하고, 소스 클러스터에 `binlog_format=ROW`, GTID, binlog 보관 시간 설정이 필요하다. 소스가 2대이므로 multi-source replication(채널 2개)으로 구성한다.

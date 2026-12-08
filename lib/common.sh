@@ -42,6 +42,16 @@ load_config() {
         [[ -n "$(src_uri "$s")" ]]     || die "설정 누락: SOURCE_${s}_URI"
         [[ -n "$(src_schemas "$s")" ]] || die "설정 누락: SOURCE_${s}_SCHEMAS"
     done
+
+    # 대상 스키마명 프리픽스: 식별자에 안전한 문자만 허용 (따옴표/백틱 처리 불필요하게)
+    TARGET_SCHEMA_PREFIX="${TARGET_SCHEMA_PREFIX:-}"
+    [[ "$TARGET_SCHEMA_PREFIX" =~ ^[A-Za-z0-9_]*$ ]] || \
+        die "TARGET_SCHEMA_PREFIX는 영문/숫자/_ 만 허용: '$TARGET_SCHEMA_PREFIX'"
+    local t
+    while read -r s; do
+        t="$(tgt_schema "$s")"
+        (( ${#t} <= 64 )) || die "대상 스키마명이 64자를 넘음: $t"
+    done < <(all_schemas)
     [[ "$KEEP_DUMPS" =~ ^[0-9]+$ ]] || die "KEEP_DUMPS는 0 이상의 정수여야 함: $KEEP_DUMPS"
 }
 
@@ -54,6 +64,15 @@ all_schemas() {
     for s in "${SOURCES[@]}"; do
         tr ',' '\n' <<<"$(src_schemas "$s")" | sed 's/^ *//; s/ *$//' | grep -v '^$'
     done
+}
+
+# 소스 스키마명 -> 대상 스키마명 (TARGET_SCHEMA_PREFIX 적용)
+tgt_schema() { echo "${TARGET_SCHEMA_PREFIX:-}$1"; }
+
+# 모든 대상 스키마명을 한 줄에 하나씩
+all_target_schemas() {
+    local s
+    while read -r s; do tgt_schema "$s"; done < <(all_schemas)
 }
 
 # "a, b,c" -> ["a","b","c"]
