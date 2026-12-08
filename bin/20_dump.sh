@@ -37,6 +37,7 @@ build_opts() {
     else
         o+=",\"events\":true,\"routines\":true,\"triggers\":true"
     fi
+    [[ -n "${DUMP_MAX_RATE:-}" ]] && o+=",\"maxRate\":\"${DUMP_MAX_RATE}\""
     o+=",\"showProgress\":false"
     o+=",\"dryRun\":${DRY}"
     [[ -n "${DUMP_COMPATIBILITY:-}" ]] && o+=",\"compatibility\":$(csv_to_json_array "$DUMP_COMPATIBILITY")"

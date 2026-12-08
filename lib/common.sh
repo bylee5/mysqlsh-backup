@@ -43,6 +43,12 @@ load_config() {
         [[ -n "$(src_schemas "$s")" ]] || die "설정 누락: SOURCE_${s}_SCHEMAS"
     done
 
+    # 덤프 속도 제한: "0"(제한 없음) 또는 숫자+단위(k/K/M/G). 예) 50M, 512k
+    #  - mysqlsh는 소문자 m, g를 거부한다 (mysqlsh 8.4.10에서 확인)
+    #  - 단위 없는 숫자는 바이트로 해석되어 극단적으로 느려지므로("50" = 초당 50바이트) 막는다
+    [[ -z "${DUMP_MAX_RATE:-}" || "$DUMP_MAX_RATE" == "0" || "$DUMP_MAX_RATE" =~ ^[1-9][0-9]*[kKMG]$ ]] || \
+        die "DUMP_MAX_RATE 형식 오류: '$DUMP_MAX_RATE' (예: 50M, 512k, 1G, 0. 단위 필수, m/g는 대문자 M/G로)"
+
     # 대상 스키마명 프리픽스: 식별자에 안전한 문자만 허용 (따옴표/백틱 처리 불필요하게)
     TARGET_SCHEMA_PREFIX="${TARGET_SCHEMA_PREFIX:-}"
     [[ "$TARGET_SCHEMA_PREFIX" =~ ^[A-Za-z0-9_]*$ ]] || \

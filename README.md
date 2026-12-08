@@ -169,5 +169,6 @@ ALTER INSTANCE ENABLE INNODB REDO_LOG;
   1. 대상에 같은 이름의 계정을 잠긴 상태로 만든다 (`CREATE USER 'app'@'%' ACCOUNT LOCK;` + 필요한 권한) — 원본 정의를 그대로 유지
   2. `DUMP_COMPATIBILITY="strip_definers"` — DEFINER를 제거하고 `SQL SECURITY INVOKER`로 바꾼다 (원본과 동작이 달라질 수 있음)
 - **이벤트 (`DUMP_TABLES_ONLY=false`일 때):** 소스에서 ENABLED인 이벤트는 대상에도 ENABLED로 만들어진다. 대상의 `event_scheduler`가 ON(8.4 기본값)이면 백업 서버에서 이벤트가 실제로 실행되어 데이터를 바꾼다. 대상에서 `SET PERSIST event_scheduler = OFF;`로 꺼 둔다.
+- **소스 읽기 속도 제한 (`DUMP_MAX_RATE`):** 덤프 스레드 1개당 초당 최대 읽기량(mysqlsh `maxRate`)이다. 소스 1대의 최대 읽기량은 대략 `DUMP_MAX_RATE × DUMP_THREADS`다. 예를 들어 `"50M"`에 스레드 2개면 초당 약 100MB다. 단위(`k`, `K`, `M`, `G`)를 반드시 붙인다. 단위 없는 숫자는 바이트로 해석되므로 설정 단계에서 막는다. 소문자 `m`, `g`는 mysqlsh가 거부한다.
 - **Aurora reader 부하:** 덤프하는 동안 reader의 CPU/네트워크 사용량이 올라간다. 서비스 트래픽을 받지 않는 reader(custom endpoint에서 제외한 인스턴스)를 쓰는 것이 바람직하다.
 - **이후 binlog 복제로 전환할 때:** 복제의 시작점이 되는 덤프는 일관된 시점이어야 한다. 그때는 writer에서 `consistent:true`로 dump(짧은 `LOCK TABLES`)하거나 Aurora clone/snapshot을 써야 하고, 소스 클러스터에 `binlog_format=ROW`, GTID, binlog 보관 시간 설정이 필요하다. 소스가 2대이므로 multi-source replication(채널 2개)으로 구성한다.
