@@ -59,6 +59,10 @@ load_config() {
         (( ${#t} <= 64 )) || die "대상 스키마명이 64자를 넘음: $t"
     done < <(all_schemas)
     [[ "$KEEP_DUMPS" =~ ^[0-9]+$ ]] || die "KEEP_DUMPS는 0 이상의 정수여야 함: $KEEP_DUMPS"
+    LOAD_INDEXES="${LOAD_INDEXES:-true}"
+    [[ "$LOAD_INDEXES" == "true" || "$LOAD_INDEXES" == "false" ]] || die "LOAD_INDEXES는 true 또는 false: $LOAD_INDEXES"
+    [[ "$LOAD_INDEXES" == "true" || "${LOAD_DEFER_INDEXES:-all}" != "off" ]] || \
+        die "LOAD_INDEXES=false는 LOAD_DEFER_INDEXES가 all 또는 fulltext일 때만 사용 가능 (현재 off)"
 
     # 진행률: 줄 끝 종류(\r / \n)를 구분해야 해서 GNU awk(RT 변수)가 있어야 켠다
     PROGRESS_DIR="$LOG_DIR/progress"

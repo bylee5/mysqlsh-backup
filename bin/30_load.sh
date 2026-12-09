@@ -8,6 +8,8 @@ load_config "${2:-}"
 
 T0=$(date +%s)
 log "===== LOAD ====="
+[[ "${LOAD_INDEXES:-true}" == "false" ]] && \
+    warn "LOAD_INDEXES=false: 보조 인덱스를 만들지 않음 (deferTableIndexes=${LOAD_DEFER_INDEXES:-all} 대상)"
 
 # ---- 덤프 완전성 확인 (DROP 전에 반드시) --------------------------------------
 for s in "${SOURCES[@]}"; do
@@ -71,6 +73,7 @@ build_opts() {
     local tag="$1" src_schema="${2:-}" o=""
     o+="\"threads\":${LOAD_THREADS:-16}"
     o+=",\"deferTableIndexes\":\"${LOAD_DEFER_INDEXES:-all}\""
+    o+=",\"loadIndexes\":${LOAD_INDEXES:-true}"
     o+=",\"analyzeTables\":\"${LOAD_ANALYZE_TABLES:-off}\""
     o+=",\"ignoreVersion\":${LOAD_IGNORE_VERSION:-false}"
     o+=",\"skipBinlog\":true"
