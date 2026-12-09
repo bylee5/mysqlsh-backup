@@ -137,14 +137,15 @@ IOPS_LIMIT=3000 MBPS_LIMIT=125 DEVICES="nvme1n1 nvme0n1" bin/iosum.sh
 ```
 === 2026-12-09 10:00:05  (5초 평균, 한도 3000 IOPS / 125 MB/s) ===
 CPU  used  18.7% (user 16.2 / sys 2.5)   iowait  74.9%   idle   6.5%   steal 0.0%
-DEVICE    MOUNT             IOPS (read/write)  IOPS%     MB/s (read/write)    MB%  await ms r/w  util
-nvme0n1   /,/boot             494 ( 460/  33)    16%    23.8 ( 23.5/  0.3)    19%    0.7/0.9      13%
-nvme1n1   /data              3003 (1499/1504)   100%    46.9 ( 23.4/ 23.5)    38%   18.7/20.2    100% <-LIMIT
+DEVICE    MOUNT             IOPS (read/write)  IOPS%     MB/s (read/write)    MB%  await ms r/w  queue  util
+nvme0n1   /,/boot             494 ( 460/  33)    16%    23.8 ( 23.5/  0.3)    19%    0.7/0.9       0.4   13%
+nvme1n1   /data              3003 (1499/1504)   100%    46.9 ( 23.4/ 23.5)    38%   18.7/20.2     58.4  100% <-LIMIT
 I/O 상위 프로세스 (MB/s)
   PID          read    write  command
   2345         23.4     23.5  mysqld
 ```
 - `IOPS%`, `MB%`: 한도(`IOPS_LIMIT`, `MBPS_LIMIT`, 기본 gp3 기본값) 대비 사용률. 90% 이상이면 `<-LIMIT` 표시.
+- `await ms r/w`: 요청 1건이 끝날 때까지 걸린 평균 시간(대기 포함). `queue`: 장치에 쌓여 있는 평균 요청 수(`aqu-sz`). 한도에 걸리면 IOPS는 더 늘지 않고 이 두 값이 커진다.
 - 장치는 지정하지 않으면 마운트된 디스크를 모두 보여 준다.
 - `pidstat`이 없으면 프로세스 목록만 생략한다. root로 실행해야 다른 계정의 프로세스(mysqld)도 보인다.
 

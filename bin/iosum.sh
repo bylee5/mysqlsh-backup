@@ -5,7 +5,7 @@
 #   bin/iosum.sh 10 3            # 10초 간격, 3회
 #   IOPS_LIMIT=3000 MBPS_LIMIT=125 DEVICES="nvme1n1 nvme0n1" bin/iosum.sh
 #
-# 출력: CPU(사용/iowait/idle), 장치별 IOPS·MB/s와 한도 대비 %, I/O 상위 프로세스
+# 출력: CPU(사용/iowait/idle), 장치별 IOPS·MB/s와 한도 대비 %, 대기 시간, 큐 길이, I/O 상위 프로세스
 # 한도(기본 gp3 기본값 3000 IOPS / 125 MB/s)는 모든 장치에 같게 적용한다.
 set -uo pipefail
 export LC_ALL=C
@@ -63,16 +63,17 @@ while :; do
         }
         /^Device:?[ \t]/ {
             delete h; for (i = 1; i <= NF; i++) h[$i] = i
-            printf "%-9s %-16s %18s %6s %21s %6s %13s %5s\n",
-                   "DEVICE", "MOUNT", "IOPS (read/write)", "IOPS%", "MB/s (read/write)", "MB%", "await ms r/w", "util"
+            printf "%-9s %-16s %18s %6s %21s %6s %13s %6s %5s\n",
+                   "DEVICE", "MOUNT", "IOPS (read/write)", "IOPS%", "MB/s (read/write)", "MB%", "await ms r/w", "queue", "util"
             dev = 1; next
         }
         dev && NF > 3 {
             r = col("r/s"); w = col("w/s"); rm = col("rMB/s"); wm = col("wMB/s")
             iops = r + w; mb = rm + wm; ip = iops * 100 / il; mpct = mb * 100 / ml
-            printf "%-9s %-16s %6.0f (%4.0f/%4.0f) %5.0f%% %7.1f (%5.1f/%5.1f) %5.0f%% %6.1f/%-6.1f %4.0f%%%s%s\n",
+            q = ("aqu-sz" in h) ? col("aqu-sz") : col("avgqu-sz")   # sysstat 12+ / 11 이하
+            printf "%-9s %-16s %6.0f (%4.0f/%4.0f) %5.0f%% %7.1f (%5.1f/%5.1f) %5.0f%% %6.1f/%-6.1f %6.1f %4.0f%%%s%s\n",
                    $1, substr(mp[$1] == "" ? "-" : mp[$1], 1, 16), iops, r, w, ip, mb, rm, wm, mpct,
-                   col("r_await"), col("w_await"), col("%util"), mark(ip), (ip >= 90 ? "" : mark(mpct))
+                   col("r_await"), col("w_await"), q, col("%util"), mark(ip), (ip >= 90 ? "" : mark(mpct))
         }
     ' "$TMP/io"
 
