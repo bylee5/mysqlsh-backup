@@ -24,6 +24,7 @@ Aurora B reader ─┘                                   │
 | `bin/50_cleanup.sh` | 덤프 보관(KEEP_DUMPS), 로그 보관(LOG_KEEP_DAYS) |
 | `bin/check_upgrade.sh` | (1회성) 소스의 8.4 업그레이드 호환성 점검 |
 | `bin/status.sh` | 실행 중인 백업의 단계, 경과 시간, 소스별 덤프/로드 진행률 보기 |
+| `bin/iosum.sh` | 장치별 IOPS·MB/s(한도 대비 %), CPU/iowait/idle, I/O 상위 프로세스 요약 |
 | `lib/*.js` | mysqlsh에서 실행하는 JS. 입력은 환경변수(JSON)로 전달 |
 
 ## 1. 사전 준비 (1회)
@@ -125,6 +126,27 @@ watch -n 5 bin/status.sh         # 5초마다 갱신
 - backup 로그에는 `PROGRESS_LOG_INTERVAL`초(기본 600)마다 `[progress]` 한 줄씩만 남긴다. 나중에 속도 추이를 볼 수 있다.
 - GNU awk(gawk)가 필요하다(Amazon Linux 기본). 없으면 진행률 표시만 자동으로 꺼지고 백업은 그대로 동작한다. `SHOW_PROGRESS=false`로 끌 수도 있다.
 - 로드 진행률이 100%로 보인 뒤에도 한동안 계속되는 것은 정상이다. 데이터를 서버로 다 보낸 뒤에도 서버의 적재, 인덱스 생성, ANALYZE가 이어진다.
+
+### 디스크 I/O 요약 보기
+`iostat -x`와 `pidstat -d`(sysstat)를 같은 구간에 측정해 필요한 값만 보여 준다.
+```bash
+bin/iosum.sh                     # 5초 간격, Ctrl-C까지 반복
+bin/iosum.sh 10 3                # 10초 간격 3회
+IOPS_LIMIT=3000 MBPS_LIMIT=125 DEVICES="nvme1n1 nvme0n1" bin/iosum.sh
+```
+```
+=== 2026-12-09 10:00:05  (5초 평균, 한도 3000 IOPS / 125 MB/s) ===
+CPU  used  18.7% (user 16.2 / sys 2.5)   iowait  74.9%   idle   6.5%   steal 0.0%
+DEVICE    MOUNT             IOPS (read/write)  IOPS%     MB/s (read/write)    MB%  await ms r/w  util
+nvme0n1   /,/boot             494 ( 460/  33)    16%    23.8 ( 23.5/  0.3)    19%    0.7/0.9      13%
+nvme1n1   /data              3003 (1499/1504)   100%    46.9 ( 23.4/ 23.5)    38%   18.7/20.2    100% <-LIMIT
+I/O 상위 프로세스 (MB/s)
+  PID          read    write  command
+  2345         23.4     23.5  mysqld
+```
+- `IOPS%`, `MB%`: 한도(`IOPS_LIMIT`, `MBPS_LIMIT`, 기본 gp3 기본값) 대비 사용률. 90% 이상이면 `<-LIMIT` 표시.
+- 장치는 지정하지 않으면 마운트된 디스크를 모두 보여 준다.
+- `pidstat`이 없으면 프로세스 목록만 생략한다. root로 실행해야 다른 계정의 프로세스(mysqld)도 보인다.
 
 ### 로그
 | 파일 | 내용 | 정리 |
