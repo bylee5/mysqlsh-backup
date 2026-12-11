@@ -24,7 +24,7 @@ Aurora B reader ─┘                                   │
 | `bin/50_cleanup.sh` | 덤프 보관(KEEP_DUMPS), 로그 보관(LOG_KEEP_DAYS) |
 | `bin/check_upgrade.sh` | (1회성) 소스의 8.4 업그레이드 호환성 점검 |
 | `bin/status.sh` | 실행 중인 백업의 단계, 경과 시간, 소스별 덤프/로드 진행률 보기 |
-| `bin/iosum.sh` | 장치별 IOPS·MB/s(한도 대비 %), CPU/iowait/idle, I/O 상위 프로세스 요약 |
+| `bin/iosum.sh` | 장치별 IOPS·MB/s(장치별 한도 대비 %), 대기·큐, 디스크 사용량, CPU/iowait/idle, I/O 상위 프로세스 요약 |
 | `lib/*.js` | mysqlsh에서 실행하는 JS. 입력은 환경변수(JSON)로 전달 |
 
 ## 1. 사전 준비 (1회)
@@ -132,19 +132,26 @@ watch -n 5 bin/status.sh         # 5초마다 갱신
 ```bash
 bin/iosum.sh                     # 5초 간격, Ctrl-C까지 반복
 bin/iosum.sh 10 3                # 10초 간격 3회
-IOPS_LIMIT=3000 MBPS_LIMIT=125 DEVICES="nvme1n1 nvme0n1" bin/iosum.sh
+IOPS_LIMIT="nvme1n1=6000,nvme0n1=3000" bin/iosum.sh       # 장치마다 다른 한도
+IOPS_LIMIT=6000 MBPS_LIMIT="125,nvme1n1=250" DEVICES="nvme1n1 nvme0n1" bin/iosum.sh
 ```
 ```
-=== 2026-12-09 10:00:05  (5초 평균, 한도 3000 IOPS / 125 MB/s) ===
+=== 2026-12-11 10:00:05  (5초 평균) ===
 CPU  used  18.7% (user 16.2 / sys 2.5)   iowait  74.9%   idle   6.5%   steal 0.0%
-DEVICE    MOUNT             IOPS (read/write)  IOPS%     MB/s (read/write)    MB%  await ms r/w  queue  util
-nvme0n1   /,/boot             494 ( 460/  33)    16%    23.8 ( 23.5/  0.3)    19%    0.7/0.9       0.4   13%
-nvme1n1   /data              3003 (1499/1504)   100%    46.9 ( 23.4/ 23.5)    38%   18.7/20.2     58.4  100% <-LIMIT
+DEVICE    MOUNT            LIMIT IO/MB  IOPS (read/write)  IOPS%     MB/s (read/write)    MB%  await ms r/w  queue  DISK used/size
+nvme0n1   /,/boot            3000/125    494 ( 460/  33)    16%    23.8 ( 23.5/  0.3)    19%    0.7/0.9       0.4  38G/100G (38%)
+nvme1n1   /data              6000/125   3003 (1499/1504)    50%    46.9 ( 23.4/ 23.5)    38%   18.7/20.2     58.4  620G/1000G (62%)
 I/O 상위 프로세스 (MB/s)
   PID          read    write  command
   2345         23.4     23.5  mysqld
 ```
-- `IOPS%`, `MB%`: 한도(`IOPS_LIMIT`, `MBPS_LIMIT`, 기본 gp3 기본값) 대비 사용률. 90% 이상이면 `<-LIMIT` 표시.
+(숫자는 출력 형식을 보여 주기 위한 예시)
+
+- `LIMIT IO/MB`: 그 장치에 적용한 한도(IOPS / MB/s). `IOPS%`, `MB%`는 이 한도 대비 사용률이다.
+- 한도 지정 형식(`IOPS_LIMIT`, `MBPS_LIMIT`): 쉼표로 구분한 `장치=값` 목록. `=` 없는 값은 나머지 장치의 기본값이다.
+  예) `6000`, `nvme1n1=6000,nvme0n1=3000`, `3000,nvme1n1=6000`. 지정하지 않은 장치는 gp3 기본값(3000 IOPS / 125 MB/s).
+- `DISK used/size`: 그 장치에 마운트된 파일시스템들의 사용량 합계(`df`). 마운트되지 않은 장치는 `-`.
+  InnoDB 정렬 임시 파일처럼 삭제된 채 열려 있는 파일도 `df`에는 포함된다(`du`에는 안 보임).
 - `await ms r/w`: 요청 1건이 끝날 때까지 걸린 평균 시간(대기 포함). `queue`: 장치에 쌓여 있는 평균 요청 수(`aqu-sz`). 한도에 걸리면 IOPS는 더 늘지 않고 이 두 값이 커진다.
 - 장치는 지정하지 않으면 마운트된 디스크를 모두 보여 준다.
 - `pidstat`이 없으면 프로세스 목록만 생략한다. root로 실행해야 다른 계정의 프로세스(mysqld)도 보인다.
